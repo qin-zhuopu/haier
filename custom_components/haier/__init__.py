@@ -74,6 +74,12 @@ async def token_updater(hass: HomeAssistant, entry: ConfigEntry):
         if token_valid and cfg.expires_at - int(time.time()) > 86400:
             return False
 
+        if not cfg.refresh_token:
+            if token_valid:
+                _LOGGER.warning("没有配置 refresh_token，跳过自动刷新。access_token 过期后需要手动重新抓取。")
+                return False
+            raise HaierClientException('access_token 已失效且未配置 refresh_token，无法自动刷新')
+
         token_info = await client.refresh_token(cfg.refresh_token)
         cfg.token = token_info.token
         cfg.refresh_token = token_info.refresh_token

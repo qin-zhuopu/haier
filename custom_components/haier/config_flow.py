@@ -16,6 +16,7 @@ _LOGGER = logging.getLogger(__name__)
 
 CLIENT_ID = 'client_id'
 REFRESH_TOKEN = 'refresh_token'
+ACCESS_TOKEN = 'access_token'
 APP_SOURCE = 'app_source'
 
 APP_SOURCE_OPTIONS = {
@@ -30,19 +31,31 @@ class HaierConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         errors: Dict[str, str] = {}
         if user_input is not None:
             try:
-                # 根据refresh_token获取token
-                client = HaierClient(self.hass, user_input[CLIENT_ID], '', user_input[APP_SOURCE])
-                token_info = await client.refresh_token(user_input[REFRESH_TOKEN])
-                # 获取用户信息
-                client = HaierClient(self.hass, user_input[CLIENT_ID], token_info.token, user_input[APP_SOURCE])
+                refresh_token = user_input.get(REFRESH_TOKEN, '').strip()
+                access_token = user_input.get(ACCESS_TOKEN, '').strip()
+
+                if refresh_token:
+                    client = HaierClient(self.hass, user_input[CLIENT_ID], '', user_input[APP_SOURCE])
+                    token_info = await client.refresh_token(refresh_token)
+                    token = token_info.token
+                    new_refresh_token = token_info.refresh_token
+                    expires_at = int(time.time()) + token_info.expires_in
+                elif access_token:
+                    token = access_token
+                    new_refresh_token = ''
+                    expires_at = 0
+                else:
+                    raise HaierClientException('必须填写 refresh_token 或 access_token 其中之一')
+
+                client = HaierClient(self.hass, user_input[CLIENT_ID], token, user_input[APP_SOURCE])
                 user_info = await client.get_user_info()
 
                 return self.async_create_entry(title="Haier - {}".format(user_info['mobile']), data={
                     'account': {
                         'client_id': user_input[CLIENT_ID],
-                        'token': token_info.token,
-                        'refresh_token': token_info.refresh_token,
-                        'expires_at': int(time.time()) + token_info.expires_in,
+                        'token': token,
+                        'refresh_token': new_refresh_token,
+                        'expires_at': expires_at,
                         'app_source': user_input[APP_SOURCE],
                         'default_load_all_entity': user_input['default_load_all_entity'],
                         'ignore_device_offline': user_input['ignore_device_offline']
@@ -57,7 +70,8 @@ class HaierConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             data_schema=vol.Schema(
                 {
                     vol.Required(CLIENT_ID): str,
-                    vol.Required(REFRESH_TOKEN): str,
+                    vol.Optional(REFRESH_TOKEN): str,
+                    vol.Optional(ACCESS_TOKEN): str,
                     vol.Required(APP_SOURCE, default=DEFAULT_APP_SOURCE): vol.In(APP_SOURCE_OPTIONS),
                     vol.Required('default_load_all_entity', default=True): bool,
                     vol.Required('ignore_device_offline', default=False): bool,
