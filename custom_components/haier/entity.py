@@ -1,12 +1,12 @@
 import logging
 from abc import ABC, abstractmethod
 
-from homeassistant.helpers.entity import DeviceInfo, Entity
+from homeassistant.helpers.entity import DeviceInfo, Entity, EntityCategory
 
 from . import DOMAIN
 from .core.attribute import HaierAttribute
 from .core.device import HaierDevice
-from .core.event import EVENT_DEVICE_DATA_CHANGED, EVENT_DEVICE_CONTROL, \
+from .core.event import EVENT_DEVICE_DATA_CHANGED, EVENT_DEVICE_DATA_POLLED, EVENT_DEVICE_CONTROL, \
     EVENT_DEVICE_ONLINE_CHANGED, EVENT_GATEWAY_DISCONNECTED
 from .core.event import listen_event, fire_event
 
@@ -90,3 +90,36 @@ class HaierAbstractEntity(Entity, ABC):
             self.schedule_update_ha_state()
 
         self.async_on_remove(listen_event(self.hass, EVENT_DEVICE_ONLINE_CHANGED, device_online_callback))
+
+
+class HaierPolledEntity(HaierAbstractEntity):
+    """仅监听定时 polling 数据的实体，与 WebSocket 推送的 HaierAbstractEntity 区分开。"""
+
+    def __init__(self, device: HaierDevice, attribute: HaierAttribute):
+        super().__init__(device, attribute)
+        # 通过后缀区分 unique_id 和 name
+        self._attr_unique_id = self._attr_unique_id + '_polled'
+        self._attr_name = (self._attr_name or '') + ' (Polled)'
+        self._attr_entity_category = EntityCategory.DIAGNOSTIC
+        self._attr_icon = 'mdi:cloud-refresh'
+
+    async def async_added_to_hass(self) -> None:
+        # 只监听网关断开和 polling 数据，不复用 WS 数据回调
+        def gateway_disconnected_callback(event):
+            if event.data.get('deviceId') != self._device.id:
+                return
+            self._attr_available = False
+            self.schedule_update_ha_state()
+
+        self.async_on_remove(listen_event(self.hass, EVENT_GATEWAY_DISCONNECTED, gateway_disconnected_callback))
+
+        def polled_callback(event):
+            if event.data['deviceId'] != self._device.id:
+                return
+
+            self._attr_available = True
+            self._attributes_data = event.data['attributes']
+            self._update_value()
+            self.schedule_update_ha_state()
+
+        self.async_on_remove(listen_event(self.hass, EVENT_DEVICE_DATA_POLLED, polled_callback))

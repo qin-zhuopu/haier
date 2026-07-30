@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import time
 from datetime import timedelta
@@ -19,6 +20,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
         'devices': [],
         'cancel_token_updater': None,
         'gateway_task': None,
+        'cancel_polling': None,
     })
 
     # 定时更新token
@@ -43,9 +45,41 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
         'haier-gateway'
     )
 
+    # 1 分钟主动 polling，用于在 WS 不推送时也能拿到室温等数据
+    cancel_polling = async_track_time_interval(
+        hass,
+        _make_polling_callback(hass, client, devices),
+        timedelta(seconds=60),
+    )
+    hass.data[DOMAIN]['cancel_polling'] = cancel_polling
+
     entry.async_on_unload(entry.add_update_listener(entry_update_listener))
 
     return True
+
+
+def _make_polling_callback(hass: HomeAssistant, client, devices):
+    """track_time_interval 在 worker 线程里触发回调,必须用线程安全的调度方式。"""
+    loop = asyncio.get_event_loop()
+    def _callback(now) -> None:
+        asyncio.run_coroutine_threadsafe(_polling_tick(hass, client, devices), loop)
+    return _callback
+
+
+async def _polling_tick(hass: HomeAssistant, client, devices) -> None:
+    """每分钟拉一次所有设备的 snapshot,把结果 fire 给 polled 实体。"""
+    from .core.event import fire_event, EVENT_DEVICE_DATA_POLLED  # noqa: PLC0415
+    for device in devices:
+        try:
+            values = await client.get_device_snapshot_data(device.id)
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.warning('polling device %s failed: %s', device.id, err)
+            continue
+        _LOGGER.debug('polling device %s got %d attrs', device.id, len(values))
+        fire_event(hass, EVENT_DEVICE_DATA_POLLED, {
+            'deviceId': device.id,
+            'attributes': values,
+        })
 
 async def token_updater(hass: HomeAssistant, entry: ConfigEntry):
     """
@@ -117,6 +151,11 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry):
     if hass.data[DOMAIN]['gateway_task']:
         hass.data[DOMAIN]['gateway_task'].cancel()
         _LOGGER.info('gateway task cancelled')
+
+    # 停止 polling
+    if hass.data[DOMAIN].get('cancel_polling'):
+        hass.data[DOMAIN]['cancel_polling']()
+        _LOGGER.info('polling cancelled')
 
     del hass.data[DOMAIN]
 

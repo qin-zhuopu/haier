@@ -8,7 +8,7 @@ from homeassistant.core import HomeAssistant
 from . import async_register_entity
 from .core.attribute import HaierAttribute
 from .core.device import HaierDevice
-from .entity import HaierAbstractEntity
+from .entity import HaierAbstractEntity, HaierPolledEntity
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -20,6 +20,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
         async_add_entities,
         Platform.SENSOR,
         lambda device, attribute: HaierSensor(device, attribute)
+    )
+    await async_register_entity(
+        hass,
+        entry,
+        async_add_entities,
+        Platform.SENSOR,
+        lambda device, attribute: HaierPolledSensor(device, attribute)
     )
 
 
@@ -36,6 +43,22 @@ class HaierSensor(HaierAbstractEntity, SensorEntity):
             self._attr_native_value = None
             return
 
+        self._attr_native_value = comparison_table[value] if value in comparison_table else value
+
+
+class HaierPolledSensor(HaierPolledEntity, SensorEntity):
+
+    def __init__(self, device: HaierDevice, attribute: HaierAttribute):
+        super().__init__(device, attribute)
+
+    def _update_value(self):
+        if self._attribute.key not in self._attributes_data:
+            return
+        comparison_table = self._attribute.ext.get('value_comparison_table', {})
+        value = self._attributes_data[self._attribute.key]
+        if value in (None, ''):
+            self._attr_native_value = None
+            return
         self._attr_native_value = comparison_table[value] if value in comparison_table else value
 
 
